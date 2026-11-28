@@ -1,24 +1,46 @@
+
 import difflib
 import inspect
 
-from pytextprep.steps import filtering, tokenize, morphology
-from pytextprep.steps.tokenize import word_tokenize
+from collections.abc import Iterable
+from typing import Any
 
+# Import step modules to register their functions.
+from pytextprep.steps import (
+    cleaning,
+    filtering,
+    morphology,
+)
+
+from pytextprep.steps.tokenize import word_tokenize
 from pytextprep.registry import get_step, available_steps
+
 from pytextprep.exceptions import (
     UnknownStepError,
     InvalidStepParamsError,
+    PipelineError,
 )
 
 
-def validate(name, kwargs):
-    # Validate a step name and its parameters.
+def validate(name: str, kwargs: dict[str, Any]) -> None:
+    """
+    Validate a step name and its parameters.
 
+    Example:
+        >>> validate("lowercase", {})
+    """
     if not isinstance(name, str):
-        raise TypeError("Step name must be a string.")
+        raise TypeError(
+            f"expected str, got {type(name).__name__}"
+        )
 
     if not isinstance(kwargs, dict):
-        raise TypeError("Step parameters must be a dictionary.")
+        raise TypeError(
+            f"expected dict, got {type(kwargs).__name__}"
+        )
+
+    if not all(isinstance(key, str) for key in kwargs):
+        raise TypeError("All parameter names must be strings.")
 
     registered_steps = available_steps()
 
@@ -27,74 +49,55 @@ def validate(name, kwargs):
             name, registered_steps, n=1
         )
 
-        msg = f"'{name}' is not a registered step."
+        message = f"'{name}' is not a registered step."
 
         if hint:
-            msg += f" Did you mean '{hint[0]}'?"
+            message += f" Did you mean '{hint[0]}'?"
 
-        raise UnknownStepError(msg)
+        raise UnknownStepError(message)
 
     func = get_step(name)
     signature = inspect.signature(func)
 
-    # Ignore the first parameter (text).
-    parameters = list(signature.parameters.values())[1:]
+    parameters = list(signature.parameters.values())
 
-    allowed_params = {
-        param.name
-        for param in parameters
-        if param.kind not in (
-            inspect.Parameter.VAR_POSITIONAL,
-            inspect.Parameter.VAR_KEYWORD,
-        )
-    }
-
-    unknown = set(kwargs) - allowed_params
-
-    if unknown:
-        bad = sorted(unknown)[0]
-
-        hint = difflib.get_close_matches(
-            bad, sorted(allowed_params), n=1
-        )
-
-        msg = (
-            f"Step '{name}' got unknown parameter '{bad}'."
-        )
-
-        if hint:
-            msg += f" Did you mean '{hint[0]}'?"
-
+    if not parameters:
         raise InvalidStepParamsError(
-            msg + f" Allowed: {sorted(allowed_params)}"
+            f"Step '{name}' must accept a text argument."
         )
 
-    missing = {
-        param.name
-        for param in parameters
-        if param.default is inspect.Parameter.empty
-        and param.kind not in (
-            inspect.Parameter.VAR_POSITIONAL,
-            inspect.Parameter.VAR_KEYWORD,
-        )
-    } - set(kwargs)
-
-    if missing:
+    try:
+        signature.bind("sample text", **kwargs)
+    except TypeError as error:
         raise InvalidStepParamsError(
-            f"Step '{name}' is missing required parameter(s): "
-            f"{sorted(missing)}"
-        )
+            f"Invalid parameters for step '{name}': {error}"
+        ) from error
 
 
 class Pipeline:
-    # Apply preprocessing steps sequentially.
+    """
+    Apply registered preprocessing steps sequentially.
 
-    def __init__(self, steps):
+    Example:
+        >>> pipeline = Pipeline([
+        ...     ("lowercase", {}),
+        ...     ("remove_punctuation", {})
+        ... ])
+        >>> pipeline.transform("HELLO!")
+        'hello'
+    """
+
+    def __init__(
+        self,
+        steps: list[tuple[str, dict[str, Any]]]
+    ) -> None:
 
         if not isinstance(steps, list):
-            raise TypeError("steps must be a list.")
+            raise TypeError(
+                f"expected list, got {type(steps).__name__}"
+            )
 
-        self.steps = []
+        self._steps = []
 
         for item in steps:
 
@@ -109,42 +112,100 @@ class Pipeline:
 
             func = get_step(name)
 
-            self.steps.append(
+            self._steps.append(
                 (name, dict(params), func)
             )
 
-    def transform(self, text, return_tokens=False):
-        # Apply all steps to one text.
+    @property
+    def steps(self) -> list[tuple[str, dict[str, Any]]]:
+        """Return configured step names and their parameters."""
+        return [
+            (name, params.copy())
+            for name, params, func in self._steps
+        ]
 
+    def transform(
+        self,
+        text: str,
+        return_tokens: bool = False
+    ) -> str | list[str]:
+        """
+        Apply all pipeline steps to one text.
+
+        Example:
+            >>> Pipeline([("lowercase", {})]).transform("HELLO")
+            'hello'
+        """
         if not isinstance(text, str):
-            raise TypeError("Input text must be a string.")
+            raise TypeError(
+                f"expected str, got {type(text).__name__}"
+            )
 
-        for name, params, func in self.steps:
-            text = func(text, **params)
+        if not isinstance(return_tokens, bool):
+            raise TypeError(
+                "return_tokens must be a bool."
+            )
 
-            if not isinstance(text, str):
-                raise TypeError(
-                    f"Step '{name}' must return a string "
-                    "to continue the pipeline."
+        for name, params, func in self._steps:
+
+            result = func(text, **params)
+
+            if not isinstance(result, str):
+                raise PipelineError(
+                    f"Step '{name}' must return str, "
+                    f"got {type(result).__name__}."
                 )
+
+            text = result
 
         if return_tokens:
             return word_tokenize(text)
 
         return text
 
-    def transform_batch(self, texts, return_tokens=False):
-        """Apply the pipeline to multiple texts."""
+    def transform_batch(
+        self,
+        texts: Iterable[str],
+        return_tokens: bool = False
+    ) -> list[str] | list[list[str]]:
+        """
+        Apply the pipeline to multiple texts.
+
+        Example:
+            >>> pipeline = Pipeline([("lowercase", {})])
+            >>> pipeline.transform_batch(["HELLO", "WORLD"])
+            ['hello', 'world']
+        """
+        if isinstance(texts, (str, bytes)):
+            raise TypeError(
+                "texts must be an iterable of strings, not a string."
+            )
+
+        if not isinstance(return_tokens, bool):
+            raise TypeError(
+                "return_tokens must be a bool."
+            )
+
+        try:
+            iterator = iter(texts)
+        except TypeError as error:
+            raise TypeError(
+                f"expected an iterable, got {type(texts).__name__}"
+            ) from error
 
         return [
             self.transform(text, return_tokens=return_tokens)
-            for text in texts
+            for text in iterator
         ]
 
-    def __repr__(self):
-        lines = []
+    def __repr__(self) -> str:
+        lines = [
+            f"    {name}({params})"
+            for name, params, func in self._steps
+        ]
 
-        for name, params, func in self.steps:
-            lines.append(f"    {name}({params})")
-
-        return "Pipeline(\n" + "\n".join(lines) + "\n)"
+        return (
+            "Pipeline(\n"
+            + "\n".join(lines)
+            + "\n)"
+        )

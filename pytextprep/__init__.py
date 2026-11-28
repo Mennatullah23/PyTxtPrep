@@ -1,6 +1,8 @@
-from .cleaning import (
-    require_str,
-    lower_case,
+
+"""PyTextPrep: A lightweight text preprocessing library."""
+
+from .steps.cleaning import (
+    lowercase,
     normalize_whitespace,
     remove_urls,
     remove_emails,
@@ -9,12 +11,28 @@ from .cleaning import (
     normalize_repeating_chars,
 )
 
-from .filtering import (
+from .steps.filtering import (
     remove_stopwords,
     expand_contractions,
 )
 
-from .tokenizer import (
+from .steps.tokenize import (
     word_tokenize,
     sent_tokenize,
 )
+
+from .steps.morphology import (
+    lemmatize,
+)
+
+from .steps.ngrams import (
+    ngrams,
+    char_ngrams,
+)
+
+from .registry import available_steps
+
+from .pipeline import Pipeline
+
+
+__version__ = "1.0.0"

@@ -1,45 +1,12 @@
 
 import re
+
 from pytextprep.registry import register_step
+from pytextprep.steps.cleaning import requires_str
 
 
-# Arabic diacritics (Tashkeel)
-ARABIC_DIACRITICS = re.compile(
-    r"[\u064B-\u065F\u0670]"
-)
-
-# Common Arabic letter variations
-ARABIC_NORMALIZATION_MAP = str.maketrans({
-    "أ": "ا",
-    "إ": "ا",
-    "آ": "ا",
-    "ٱ": "ا",
-    "ى": "ي",
-})
-
-
-@register_step("normalize_arabic")
-def normalize_arabic(text: str) -> str:
-    """
-    Normalize Arabic text by:
-    - Removing Tashkeel.
-    - Removing Tatweel.
-    - Normalizing common Arabic letter variations.
-    """
-
-    if not isinstance(text, str):
-        raise TypeError("text must be a string")
-
-    # Remove diacritics
-    text = ARABIC_DIACRITICS.sub("", text)
-
-    # Remove Tatweel
-    text = text.replace("\u0640", "")
-
-    # Normalize Arabic letters
-    text = text.translate(ARABIC_NORMALIZATION_MAP)
-
-    return text
+# Match English alphabetic words without removing punctuation
+WORD_PATTERN = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 
 # Common English irregular lemmas
@@ -50,6 +17,8 @@ IRREGULAR_LEMMAS = {
     "mice": "mouse",
     "feet": "foot",
     "teeth": "tooth",
+    "geese": "goose",
+    "people": "person",
     "went": "go",
     "gone": "go",
     "was": "be",
@@ -62,25 +31,89 @@ IRREGULAR_LEMMAS = {
 }
 
 
-@register_step("lemmatize")
-def lemmatize(word: str) -> str:
-    """
-    Convert common English words to their base forms.
+# Words that should not be changed by the final -s rule
+UNCHANGED_WORDS = {
+    "this",
+    "his",
+    "its",
+    "news",
+    "series",
+    "species",
+}
 
-    This is a lightweight rule-based lemmatizer,
-    not a full linguistic lemmatization engine.
-    """
 
-    if not isinstance(word, str):
-        raise TypeError("word must be a string")
+def _preserve_case(original: str, lemma: str) -> str:
+    """Preserve the original word's capitalization."""
+    if original.isupper():
+        return lemma.upper()
 
-    if not word:
+    if original.istitle():
+        return lemma.capitalize()
+
+    return lemma
+
+
+def _lemmatize_word(word: str) -> str:
+    """Convert one English word to its base form."""
+    lower_word = word.casefold()
+
+    # Check irregular forms first
+    if lower_word in IRREGULAR_LEMMAS:
+        return _preserve_case(
+            word,
+            IRREGULAR_LEMMAS[lower_word]
+        )
+
+    # Keep known unchanged words
+    if lower_word in UNCHANGED_WORDS:
         return word
 
-    lower_word = word.lower()
+    # Rule 1: -ies -> -y
+    # Example: studies -> study
+    if len(lower_word) > 3 and lower_word.endswith("ies"):
+        lemma = lower_word[:-3] + "y"
+        return _preserve_case(word, lemma)
 
-    # Check irregular forms
-    if lower_word in IRREGULAR_LEMMAS:
-        return IRREGULAR_LEMMAS[lower_word]
+    # Rule 2: -es after s, x, z, ch, sh
+    # Examples: boxes -> box, watches -> watch
+    if lower_word.endswith(("ses", "xes", "zes", "ches", "shes")):
+        lemma = lower_word[:-2]
+        return _preserve_case(word, lemma)
 
-    return lower_word
+    # Rule 3: remove final -s
+    # Do not remove it from -ss, -us, or -is endings
+    if (
+        len(lower_word) > 2
+        and lower_word.endswith("s")
+        and not lower_word.endswith(("ss", "us", "is"))
+    ):
+        lemma = lower_word[:-1]
+        return _preserve_case(word, lemma)
+
+    return word
+
+
+@register_step("lemmatize")
+@requires_str
+def lemmatize(text: str) -> str:
+    """
+    Convert common English irregular words and plural nouns
+    to their base forms using lightweight rules.
+
+    This is a rule-based lemmatizer, not a full linguistic
+    lemmatization engine.
+
+    Example:
+        >>> lemmatize("Children are playing with boxes")
+        'Child be playing with box'
+
+        >>> lemmatize("The studies are interesting")
+        'The study be interesting'
+    """
+    if not text:
+        return ""
+
+    return WORD_PATTERN.sub(
+        lambda match: _lemmatize_word(match.group(0)),
+        text
+    )
